@@ -405,13 +405,51 @@ main_template([
 
 @app.post("/pipeline/trigger")
 def trigger_existing_pipeline(request: TriggerRequest):
-    job_url = f"{JENKINS_URL}/job/{request.project_name}/api/json"
-    job_check = requests.get(job_url, auth=(JENKINS_USER, JENKINS_TOKEN), verify=False)
-    if job_check.status_code != 200:
-        return {"status": "Job not found", "message": f"Pipeline '{request.project_name}' does not exist."}
-    build_url = f"{JENKINS_URL}/job/{request.project_name}/build"
-    build_trigger = requests.post(build_url, auth=(JENKINS_USER, JENKINS_TOKEN), verify=False)
-    return {"status": "Build triggered", "project_name": request.project_name, "code": build_trigger.status_code}
+    job_api = f"{JENKINS_URL}/job/{request.project_name}/api/json"
+    j = requests.get(job_api, auth=(JENKINS_USER, JENKINS_TOKEN), verify=False)
+    if j.status_code != 200:
+        return {"status": "Job not found", "message": f"Pipeline '{request.project_name}' does not exist.", "code": j.status_code}
+
+    job = j.json()
+    # Is the job parameterized?
+    is_param = any("parameterDefinitions" in a for a in job.get("actions", []))
+    endpoint = "buildWithParameters" if is_param else "build"
+
+    # Collect default parameter values so the build can start without you passing anything
+    params = {}
+    if is_param:
+        for a in job.get("actions", []):
+            for p in a.get("parameterDefinitions", []):
+                name = p.get("name")
+                default = (p.get("defaultParameterValue") or {}).get("value")
+                if name is not None and default is not None:
+                    params[name] = default
+
+    r = requests.post(
+        f"{JENKINS_URL}/job/{request.project_name}/{endpoint}",
+        auth=(JENKINS_USER, JENKINS_TOKEN),
+        params=params,
+        verify=False,
+        allow_redirects=False
+    )
+
+    queued = r.status_code in (201, 302)
+    return {
+        "status": "queued" if queued else "failed",
+        "project_name": request.project_name,
+        "jenkins_status": r.status_code,
+        "endpoint": endpoint,
+        "location": r.headers.get("Location"),   # Jenkins queue item URL when queued
+        "sent_params": params
+    }
+# def trigger_existing_pipeline(request: TriggerRequest):
+#     job_url = f"{JENKINS_URL}/job/{request.project_name}/api/json"
+#     job_check = requests.get(job_url, auth=(JENKINS_USER, JENKINS_TOKEN), verify=False)
+#     if job_check.status_code != 200:
+#         return {"status": "Job not found", "message": f"Pipeline '{request.project_name}' does not exist."}
+#     build_url = f"{JENKINS_URL}/job/{request.project_name}/build"
+#     build_trigger = requests.post(build_url, auth=(JENKINS_USER, JENKINS_TOKEN), verify=False)
+#     return {"status": "Build triggered", "project_name": request.project_name, "code": build_trigger.status_code}
 
 @app.get("/pipeline/logs/{job_name}/{build_number}")
 def get_console_logs(job_name: str, build_number: int):
